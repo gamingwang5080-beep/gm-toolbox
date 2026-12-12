@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# GM工作箱 (gm) - 主入口脚本
+# 个人专属、纯净官方源、零遥测、零广告 Linux VPS 运维工具箱
+
+set -u
+
+# 解析真实脚本目录（兼容 /usr/local/bin/gm 软链接调用）
+gm_resolve_root() {
+    local src="${BASH_SOURCE[0]}"
+    while [ -L "$src" ]; do
+        local dir
+        dir=$(cd -P "$(dirname "$src")" && pwd)
+        src=$(readlink "$src")
+        [[ "$src" != /* ]] && src="$dir/$src"
+    done
+    cd -P "$(dirname "$src")/.." && pwd
+}
+
+GM_ROOT=$(gm_resolve_root)
+export GM_ROOT
+
+# 加载核心库
+# shellcheck source=../lib/common.sh
+source "$GM_ROOT/lib/common.sh"
+# shellcheck source=../lib/os.sh
+source "$GM_ROOT/lib/os.sh"
+# shellcheck source=../lib/guard.sh
+source "$GM_ROOT/lib/guard.sh"
+
+gm_detect_os
+
+# 加载功能模块
+for _mod in \
+    sysinfo.sh \
+    update_clean.sh \
+    bbr.sh \
+    bench.sh \
+    svc_nginx.sh \
+    svc_3xui.sh \
+    svc_hermes.sh \
+    tools.sh; do
+    if [ -r "$GM_ROOT/modules/$_mod" ]; then
+        # shellcheck source=/dev/null
+        source "$GM_ROOT/modules/$_mod"
+    fi
+done
+unset _mod
+
+gm_self_update() {
+    gm_header "更新 GM工作箱（个人 GitHub 仓库）"
+    gm_require_root || return 1
+
+    if [ -d "$GM_ROOT/.git" ]; then
+        local remote_url branch
+        remote_url=$(git -C "$GM_ROOT" remote get-url origin 2>/dev/null || echo "未知")
+        branch=$(git -C "$GM_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "$GM_DEFAULT_BRANCH")
+        gm_info "当前安装目录: $GM_ROOT"
+        gm_info "远端仓库地址: $remote_url (分支: $branch)"
+        gm_info "当前版本: v$GM_VERSION"
+        gm_hr
+        if ! gm_confirm "确认从个人仓库执行 git pull --ff-only 更新？" "Y"; then
+            gm_info "已取消更新。"
+            return 0
+        fi
+        if git -C "$GM_ROOT" fetch --prune origin "$branch" && git -C "$GM_ROOT" merge --ff-only "origin/$branch"; then
+            chmod +x "$GM_ROOT/bin/gm" "$GM_ROOT/install.sh" 2>/dev/null || true
+            ln -sf "$GM_ROOT/bin/gm" "$GM_BIN_LINK"
+            gm_ok "GM工作箱已更新至最新代码！请重新运行 gm 生效。"
+        else
+            gm_err "更新失败：请检查网络连接或本地是否存在未提交修改。"
+            return 1
+        fi
+    else
+        gm_warn "当前目录不是 Git 仓库（$GM_ROOT），无法自动 git pull。"
+        gm_info "请重新运行你的个人仓库 install.sh 进行覆盖更新。"
+    fi
+}
+
+gm_self_uninstall() {
+    gm_header "卸载 GM工作箱"
+    gm_require_root || return 1
+    gm_warn "此操作将移除 $GM_BIN_LINK 以及安装目录 $GM_INSTALL_DIR。"
+    gm_info "说明：已安装的 Nginx / 3x-ui / Hermes、系统配置与备份目录 ($GM_BACKUP_DIR) 不会被删除。"
+    if ! gm_confirm "确定要卸载 GM工作箱吗？" "N"; then
+        gm_info "已取消卸载。"
+        return 0
+    fi
+    rm -f "$GM_BIN_LINK"
+    if [ -d "$GM_INSTALL_DIR" ] && [ "$GM_INSTALL_DIR" != "/" ]; then
+        rm -rf "$GM_INSTALL_DIR"
+    fi
+    gm_ok "GM工作箱已卸载完成。"
+    exit 0
+}
+
+gm_print_usage() {
+    cat <<EOF
+GM工作箱 (gm) v${GM_VERSION}
+用法:
+  gm              打开交互式主菜单
+  gm --version    查看版本号与运行环境
+  gm update       从个人 GitHub 仓库手动更新
+  gm uninstall    卸载 GM工作箱
+  gm --help       显示帮助
+EOF
+}
+
+gm_main_menu() {
+    while true; do
+        gm_header "GM工作箱 (gm) v${GM_VERSION}"
+        printf ' %b系统:%b %s (%s)   %b包管理:%b %s\n' \
+            "$C_GRAY" "$C_RESET" "$GM_OS_NAME" "$GM_ARCH_RAW" "$C_GRAY" "$C_RESET" "$GM_PKG_MGR"
+        gm_hr
+        printf '  %b1.%b 系统信息查询\n' "$C_CYAN" "$C_RESET"
+        printf '  %b2.%b 系统更新\n' "$C_CYAN" "$C_RESET"
+        printf '  %b3.%b 系统清理\n' "$C_CYAN" "$C_RESET"
+        printf '  %b4.%b BBR 管理\n' "$C_CYAN" "$C_RESET"
+        printf '  %b5.%b 测试脚本合集\n' "$C_CYAN" "$C_RESET"
+        printf '  %b6.%b 系统工具 %b(含 Nginx / 3x-ui / Hermes 一键安装)%b\n' "$C_CYAN" "$C_RESET" "$C_YELLOW" "$C_RESET"
+        gm_hr
+        printf '  %bu.%b 更新 GM工作箱（个人 GitHub）\n' "$C_GRAY" "$C_RESET"
+        printf '  %bx.%b 卸载 GM工作箱\n' "$C_GRAY" "$C_RESET"
+        printf '  %b0.%b 退出\n' "$C_GRAY" "$C_RESET"
+        gm_hr
+
+        local choice
+        if ! read -r -p "请输入选项 [0-6/u/x]: " choice; then
+            printf '\n'
+            exit 0
+        fi
+
+        case "$choice" in
+            1) gm_mod_sysinfo; gm_pause ;;
+            2) gm_mod_sys_update; gm_pause ;;
+            3) gm_mod_sys_clean; gm_pause ;;
+            4) gm_mod_bbr_menu ;;
+            5) gm_mod_bench_menu ;;
+            6) gm_mod_tools_menu ;;
+            u|U) gm_self_update; gm_pause ;;
+            x|X) gm_self_uninstall ;;
+            0) clear 2>/dev/null || true; exit 0 ;;
+            *) gm_warn "无效选项，请重新输入。"; sleep 1 ;;
+        esac
+    done
+}
+
+case "${1:-}" in
+    "" ) gm_main_menu ;;
+    -v|--version)
+        printf 'GM工作箱 (gm) v%s | %s (%s)\n' "$GM_VERSION" "$GM_OS_NAME" "$GM_ARCH_RAW"
+        ;;
+    -h|--help)
+        gm_print_usage
+        ;;
+    update)
+        gm_self_update
+        ;;
+    uninstall)
+        gm_self_uninstall
+        ;;
+    *)
+        gm_err "未知参数: $1"
+        gm_print_usage
+        exit 1
+        ;;
+esac
